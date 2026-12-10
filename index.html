@@ -3019,7 +3019,7 @@ function mpUpsert(id,st,lk){if(!st)return;let p=MP.peers.get(id);const lkKey=JSO
 function mpRemove(id){const p=MP.peers.get(id);if(!p)return;scene.remove(p.g);scene.remove(p.tag);if(p.bub)scene.remove(p.bub);MP.peers.delete(id);}
 function mpBubble(id,text){const p=MP.peers.get(id);if(!p||!text)return;if(p.bub)scene.remove(p.bub);const t=String(text).slice(0,60);p.bub=label(t.length>28?t.slice(0,28)+'…':t,null,'#ffffff');p.bub.scale.multiplyScalar(.5);scene.add(p.bub);p.bubT=5;}
 function mpUpdate(dt){if(running)mpSend();const now=performance.now();
- for(const [id,p] of MP.peers){if(now-p.seen>30000){mpRemove(id);chatSys(p.name+' left.','#9aa3b5');continue;}
+ for(const [id,p] of MP.peers){if(now-p.seen>45000){mpRemove(id);chatSys(p.name+' left.','#9aa3b5');continue;}
   const st=p.st,vis=st.zn===P.zone&&running;p.g.visible=p.tag.visible=vis;if(p.bub)p.bub.visible=vis;if(!vis)continue;
   const k=Math.min(1,dt*10);p.cur.x=lerp(p.cur.x,st.x,k);p.cur.z=lerp(p.cur.z,st.z,k);p.cur.y=lerp(p.cur.y,st.y,k);let df=st.f-p.cur.f;df=Math.atan2(Math.sin(df),Math.cos(df));p.cur.f+=df*k;
   const g=p.g,U=g.userData;g.position.set(p.cur.x,p.cur.y,p.cur.z);g.rotation.order='YXZ';g.rotation.y=p.cur.f;g.scale.setScalar(st.s);
@@ -4154,7 +4154,7 @@ function evSend(o){o.fn=chatName();try{if(MP.ws&&MP.ws.readyState===1){const m={
  try{if(MP.room&&MP.room.emit&&(!o.to||!String(o.to).startsWith('ws')))MP.room.emit('ev',Object.assign({fr:NETEV.myRoom},o));}catch(e){}}
 function evRecv(d,from){if(!d||typeof d!=='object'||!from)return;if(d.to&&!String(d.to).startsWith('ws')&&d.to!==NETEV.myRoom)return;const k=String(d.k||'');
  if(k==='claim'||k==='gone')claimRecv(d,from);else if(k==='dhit'||k==='dend')duelRecv(d,from);}
-{const _ccE=chatConnect;chatConnect=function(){_ccE.apply(this,arguments);const ws=CHAT.ws;if(!ws||ws.__ev)return;ws.__ev=1;const om=ws.onmessage;ws.onmessage=ev=>{try{const d=JSON.parse(ev.data);if(d&&d.t==='ev'){evRecv(d.e,'ws'+d.from);return;}}catch(_){}return om&&om(ev);};};}
+{const _ccE=chatConnect;chatConnect=function(){_ccE.apply(this,arguments);const ws=CHAT.ws;if(!ws||ws.__ev)return;ws.__ev=1;const om=ws.onmessage;ws.onmessage=ev=>{try{const d=JSON.parse(ev.data);if(d&&d.t==='you'){NETEV.myWs='ws'+d.id;return;}if(d&&d.t==='ev'){evRecv(d.e,'ws'+d.from);return;}}catch(_){}return om&&om(ev);};};}
 function evHookRoom(){if(NETEV.hooked||!MP.room)return;NETEV.hooked=true;try{MP.room.onPeers(ch=>{for(const p of ch.peers)if(p.isMe)NETEV.myRoom=p.peer;});}catch(e){}
  try{MP.room.on('ev',(m,meta)=>{const d=m&&m.data!==undefined&&m.k===undefined?m.data:m;const from=(d&&d.fr)||(meta&&meta.peer)||(m&&m.peer);if(from&&from===NETEV.myRoom)return;evRecv(d,from);});}catch(e){}}
 {const _msE=mpState;mpState=function(){const s=_msE();s.dp=DUEL.pad;s.du=DUEL.st==='on'?1:0;return s;};}
@@ -4372,6 +4372,96 @@ function arenaColosseum(G){const A=ARENA,MG=new Merger(),GM=new Merger(),y=A.y,R
  [-1,1].forEach(s=>{GM.add(new THREE.BoxGeometry(.35,.05,6.5),V3(A.x,y+.05,A.z),new THREE.Euler(0,s*.62,0),null,'#ffd080');});
  const m1=MG.mesh();G.add(m1);const m2=GM.mesh();m2.material=new THREE.MeshBasicMaterial({vertexColors:true});G.add(m2);}
 
+// =================== STAGE 24: shared monsters — one player runs each area's monsters, everyone sees the same ones ===================
+// The "area host" for the valley and for the cave is the earliest-joined player there. The host simulates the monsters and sends
+// their positions, health and attacks; everyone else shows mirrors that follow those snapshots. Hits on a mirror go to the host,
+// the host applies them and tells everyone (with the attacker's name) so all players see the fight and the damage.
+var NETE={seq:0,last:0,hits:[],map:new Map(),stats:{sent:0,got:0}};
+function myNetId(){if(MP.ws&&MP.ws.readyState===1)return NETEV.myWs||null;if(MP.room&&NETEV.myRoom)return NETEV.myRoom;return null;}
+function idLess(a,b){const na=/^ws\d+$/.test(a),nb=/^ws\d+$/.test(b);if(na&&nb)return +a.slice(2)<+b.slice(2);return String(a)<String(b);}
+function grpOf(z){return z==='valley'?'valley':'cave';}
+function peersIn(g){const out=[],now=performance.now();for(const p of MP.peers.values())if(p.st&&now-p.seen<5000&&p.st.zn===g)out.push(p);return out;}
+function hostOf(g){const me=myNetId();let h=(P.zone===g&&me)?me:null;for(const p of peersIn(g))if(!h||idLess(p.id,h))h=p.id;return h;}
+function amHost(g){const me=myNetId();if(!me)return true;const h=hostOf(g);return !h||h===me;}
+function eRemove(e,fx){if(!e||e.dead&&!EN.includes(e))return;e.dead=true;const p=e.g.position;
+ if(fx){for(let i=0;i<16;i++)part(p.x,p.y+e.h*.6,p.z,i%2?e.bc:'#a05aff',{s:rr(1,2.2),em:i%2?0:1.2,vx:rr(-6,6),vy:rr(3,8),vz:rr(-6,6),life:.9});for(let i=0;i<6;i++)part(p.x,p.y+e.h*.5,p.z,'#6a5a7a',{smoke:1,s:1,g:-1,vx:rr(-2,2),vy:rr(.5,2),vz:rr(-2,2),life:1.1,grow:1.5});SFX.edie&&SFX.edie();}
+ scene.remove(e.g);(e.parts||[]).forEach(o=>{const i=EMESH.indexOf(o);if(i>=0)EMESH.splice(i,1);});if(e.el)e.el.remove();const i=EN.indexOf(e);if(i>=0)EN.splice(i,1);if(target===e)target=null;if(e.nid)NETE.map.delete(e.nid);}
+function enHp(e){return Math.max(0,Math.round(e.hp));}
+// ---- host: send snapshots of every monster in my area ----
+function netEnemySend(){const g=grpOf(P.zone);if(!myNetId()||!peersIn(g).length||!amHost(g))return;if(T-NETE.last<.16)return;NETE.last=T;const me=myNetId();const s=[];
+ for(const e of EN){if(e.dead||e.mirror||grpOf(e.zone)!==g)continue;if(!e.nid)e.nid=me+':'+(++NETE.seq);
+  s.push([e.nid,e.type,e.zone,+e.x.toFixed(2),+e.z.toFixed(2),+e.face.toFixed(2),enHp(e),Math.round(e.max),e.atk>0?+(1-e.atk/e.wind).toFixed(2):0,e.raid?1:0]);if(s.length>=60)break;}
+ const h=NETE.hits.splice(0,24);evSend({k:'es',g,s,h});NETE.stats.sent++;}
+// ---- everyone else: mirror the host's monsters ----
+function netEnemyRecv(d,from){if(d.k==='es'){const g=d.g==='valley'?'valley':'cave';if(grpOf(P.zone)!==g||from!==hostOf(g)||!Array.isArray(d.s))return;NETE.stats.got++;mirrorSync(g,d.s,from);
+  if(Array.isArray(d.h))for(const hh of d.h.slice(0,24)){if(!Array.isArray(hh))continue;const e=NETE.map.get(String(hh[0]));const dm=Math.round(+hh[1]||0);if(!e||!dm)continue;const who=String(hh[2]||'').slice(0,16);if(who===chatName())continue;
+   const p=e.g.position;floatAt(p.x+rr(-.4,.4),p.y+e.h+.9,p.z,'-'+dm+(who?' · '+who:''),'#ffb070',.85);e.wob=1;for(let i=0;i<5;i++)part(p.x,p.y+e.h*.55,p.z,'#ffe0a0',{em:1.2,s:.35,g:5,vx:rr(-3,3),vy:rr(1,4),vz:rr(-3,3),life:.3});}
+  return;}
+ if(d.k==='edie'){const e=NETE.map.get(String(d.id));if(!e||from!==hostOf(grpOf(e.zone)))return;e.netDie=1;if(e.myHit&&T-e.myHit<30){e.hp=0;enemyDie(e);}else eRemove(e,true);return;}
+ if(d.k==='edmg'){const g=grpOf(P.zone);if(!amHost(g))return;const e=EN.find(x=>x.nid===String(d.id)&&!x.mirror&&!x.dead);if(!e)return;const dm=Math.max(0,Math.min(e.max*.6,+d.d||0));if(!dm)return;
+  e.hp-=dm;e.wob=1;e.aggro=T;e.aggroBy=from;e.lastHit=T;const who=String(d.fn||'').slice(0,16);const p=e.g.position;floatAt(p.x+rr(-.4,.4),p.y+e.h+.9,p.z,'-'+Math.round(dm)+(who?' · '+who:''),'#ffb070',.85);
+  NETE.hits.push([e.nid,Math.round(dm),who]);if(e.hp<=0)enemyDie(e);return;}
+ if(d.k==='pdmg'){const g=grpOf(P.zone);if(from!==hostOf(g)||P.dead)return;const dm=Math.max(0,Math.min(maxHP()*.5,+d.d||0));if(!dm)return;const e=NETE.map.get(String(d.id))||{x:P.x+Math.sin(P.face),z:P.z+Math.cos(P.face),def:{n:'Monster'},type:'golem',zone:P.zone};playerHit(Math.round(dm),e);}}
+function mirrorSync(g,s,from){const seen=new Set();
+ for(const a of s){if(!Array.isArray(a))continue;const nid=String(a[0]).slice(0,40),type=String(a[1]),zone=String(a[2]);if(!ETYPES[type])continue;const x=+a[3],z=+a[4];if(!isFinite(x)||!isFinite(z))continue;seen.add(nid);
+  let e=NETE.map.get(nid);if(e&&(e.dead||!EN.includes(e))){NETE.map.delete(nid);e=null;}
+  if(!e){try{e=a[9]?spawnRaider(type,x,z):spawnEnemy(type,['cave','cavern','sanctum','geode','valley'].includes(zone)?zone:(g==='valley'?'valley':'cave'));}catch(err){continue;}if(!e)continue;
+   e.mirror=1;e.nid=nid;e.zone=zone;e.x=e.hx=x;e.z=e.hz=z;e.g.position.set(x,gAt(x,z),z);e.raid=!!a[9];NETE.map.set(nid,e);}
+  e.np={x,z};e.nf=+a[5]||0;e.max=Math.max(1,+a[7]||e.max);e.hp=Math.max(1,Math.min(e.max,+a[6]||1));e.missT=0;
+  const ap=+a[8]||0;if(ap>0&&!(e.atk>0)&&T-(e.atkT||-9)>e.wind+.25){e.atk=e.wind*(1-ap);e.atkT=T;}}
+ for(const e of EN.slice()){if(e.dead||grpOf(e.zone)!==g)continue;
+  if(!e.mirror){eRemove(e,false);continue;}
+  if(!seen.has(e.nid)){e.missT=e.missT||T;if(!(e.myHit&&T-e.myHit<3)||T-e.missT>1.5)eRemove(e,false);}}}
+// mirrors are driven by the snapshots, never by their own AI
+function mirrorPre(){for(const e of EN){if(!e.mirror||!e.np)continue;const d=Math.hypot(e.np.x-e.x,e.np.z-e.z);if(d>7){e.x=e.np.x;e.z=e.np.z;}else if(d<.22){e.x=e.np.x;e.z=e.np.z;}
+ e.wander.x=e.x;e.wander.z=e.z;e.wander.t=99;e.stunT=0;e.spec=null;if(d<.22)e.face=lerpAng(e.face,e.nf,.25);}}
+{const _ptN=pickTarget;pickTarget=function(e){if(e.mirror)return {kind:'mpos',e,r:-999};const base=_ptN(e);if(!myNetId())return base;const g=grpOf(e.zone);const ps=peersIn(g);if(!ps.length)return base;
+ let bd=1e9;const bp=tgPos(base);if(bp)bd=Math.hypot(bp.x-e.x,bp.z-e.z)+(base.kind==='banner'?8:0);let best=base;
+ for(const p of ps){if(!(p.st.h>0))continue;const d=Math.hypot(p.cur.x-e.x,p.cur.z-e.z);const ag=e.aggroBy===p.id&&T-e.aggro<8?26:e.raid?22:11;if(d<ag&&d<bd){bd=d;best={kind:'peer',p,r:.6};}}return best;};}
+{const _tpN=tgPos;tgPos=function(tg){if(tg&&tg.kind==='mpos'){const e=tg.e;if(!e.np||Math.hypot(e.np.x-e.x,e.np.z-e.z)<.22)return null;return e.np;}if(tg&&tg.kind==='peer')return tg.p.cur;return _tpN(tg);};}
+{const _dtN=dealToTarget;dealToTarget=function(tg,dmg,e){if(tg&&tg.kind==='mpos')return;if(tg&&tg.kind==='peer'){if(e&&e.nid)evSend({k:'pdmg',to:tg.p.id,d:Math.round(dmg),id:e.nid});return;}return _dtN(tg,dmg,e);};}
+{const _tsN=trySpec;trySpec=function(e){if(e&&e.mirror)return false;return _tsN.apply(this,arguments);};}
+{const _bsN=bossSlam;bossSlam=function(e){if(e&&e.mirror)return;return _bsN.apply(this,arguments);};}
+{const _ueN=updEnemies;updEnemies=function(dt){try{mirrorPre();}catch(err){}return _ueN(dt);};}
+// raids are started only by the valley's host, so everyone fights the same raid
+{const _uiN=updInvasion;updInvasion=function(dt){if(!amHost('valley')&&INV.state==='idle')INV.t=Math.max(INV.t||0,25);return _uiN(dt);};}
+function netEnemyTick(){try{netEnemySend();}catch(e){}}
+{const _erN=evRecv;evRecv=function(d,from){if(d&&typeof d==='object'&&['es','edie','edmg','pdmg'].includes(d.k)){if(!from)return;if(d.to&&!String(d.to).startsWith('ws')&&d.to!==NETEV.myRoom)return;try{netEnemyRecv(d,from);}catch(e){}return;}return _erN(d,from);};}
+function netEnemyInit(){
+ {const _htN=hitT;hitT=function(t,base,w,o={}){const e=t&&t.k==='e'?t.o:null;const r=_htN(t,base,w,o);
+  if(e&&r>0){if(e.mirror){e.myHit=T;const h=hostOf(grpOf(e.zone));if(h&&e.nid)evSend({k:'edmg',to:h,id:e.nid,d:Math.round(r)});}
+   else{e.hostHit=T;if(e.nid&&myNetId()&&peersIn(grpOf(e.zone)).length)NETE.hits.push([e.nid,Math.round(r),chatName()]);}}return r;};}
+ {const _edN=enemyDie;enemyDie=function(e){if(!e||e.dead)return _edN.apply(this,arguments);
+  if(e.mirror){if(!e.netDie){e.hp=1;return;}return _edN.apply(this,arguments);}
+  const shared=!!(e.nid&&myNetId()&&peersIn(grpOf(e.zone)).length);if(shared)evSend({k:'edie',id:e.nid});
+  if(shared&&!(e.hostHit&&T-e.hostHit<30)){eRemove(e,true);if(!e.raid)setTimeout(()=>{if(e.zone==='cave'||e.zone==='cavern'||(e.zone==='geode'&&S.geode))spawnEnemy(e.type,e.zone);},rr(25,40)*1000);return;}
+  return _edN.apply(this,arguments);};}}
+
+// =================== STAGE 25: stable connection — dead-socket watchdog, instant reconnect, no ghosts, keep Render awake ===================
+var NETC={sid:Math.random().toString(36).slice(2,12),lastRx:0,pingT:0,wakeT:0,kicks:0};
+{const _msC=mpState;mpState=function(){const s=_msC();s.sid=NETC.sid;return s;};}
+{const _mfC=mpSafe;mpSafe=function(o){const r=_mfC(o);if(r&&o&&typeof o.sid==='string')r.sid=o.sid.replace(/[^a-z0-9]/gi,'').slice(0,16);return r;};}
+// a player who reconnected shows up with a new id: drop their old copy right away
+{const _muC=mpUpsert;mpUpsert=function(id,st,lk){if(st&&st.sid){for(const [pid,p] of MP.peers)if(pid!==id&&p.st&&p.st.sid===st.sid)mpRemove(pid);}return _muC(id,st,lk);};}
+// every message from the server proves the connection is alive
+{const _ccC=chatConnect;chatConnect=function(){_ccC.apply(this,arguments);const ws=CHAT.ws;if(!ws||ws.__rx)return;ws.__rx=1;NETC.lastRx=performance.now();
+ ws.addEventListener('message',()=>{if(CHAT.ws===ws)NETC.lastRx=performance.now();});ws.addEventListener('open',()=>{if(CHAT.ws===ws){NETC.lastRx=performance.now();NETC.kicks=0;}});};}
+function netReconnectNow(why){if(!CHAT_SERVER)return;const old=CHAT.ws;CHAT.ws=null;try{if(old){old.onclose=null;old.close();}}catch(e){}
+ for(const id of [...MP.peers.keys()])if(String(id).startsWith('ws')){/* keep them briefly; they will be refreshed by the server's replay */}
+ NET.tries=0;clearTimeout(NET.timer);chatConnect();}
+function netWatch(){if(!CHAT_SERVER)return;const ws=CHAT.ws,now=performance.now();
+ if(ws&&!ws.__rx&&ws.addEventListener){ws.__rx=1;ws.addEventListener('message',()=>{if(CHAT.ws===ws)NETC.lastRx=performance.now();});ws.addEventListener('open',()=>{if(CHAT.ws===ws)NETC.lastRx=performance.now();});NETC.lastRx=now;}if(!NETC.lastRx)NETC.lastRx=now;
+ if(ws&&ws.readyState===1){if(now-NETC.pingT>4000){NETC.pingT=now;try{ws.send('{"t":"ping"}');}catch(e){}}
+  if(now-NETC.lastRx>12000){NETC.kicks++;chatSys('Connection went quiet — reconnecting…','#ffcf7a');NETC.lastRx=now;netReconnectNow('quiet');}}
+ else if(ws&&ws.readyState===0&&now-NETC.lastRx>15000){NETC.lastRx=now;netReconnectNow('stuck');}
+ else if(!ws&&NET.state!=='retry'&&NET.state!=='connecting')chatConnect();
+ // Render's free plan can sleep a server that only gets game traffic: a small web request every 4 minutes keeps it awake while people play
+ if(!document.hidden&&ws&&ws.readyState===1&&now-NETC.wakeT>240000){NETC.wakeT=now;try{fetch(location.origin+'/health',{cache:'no-store'}).catch(()=>{});}catch(e){}}}
+setInterval(()=>{try{netWatch();}catch(e){}},1000);
+window.addEventListener('online',()=>{if(CHAT_SERVER){chatSys('Back online — reconnecting…','#8fe08a');netReconnectNow('online');}});
+window.addEventListener('pageshow',e=>{if(e.persisted&&CHAT_SERVER)netReconnectNow('pageshow');});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&CHAT_SERVER){const ws=CHAT.ws;if(!ws||ws.readyState!==1||performance.now()-NETC.lastRx>6000)netReconnectNow('visible');else{MP.sent=0;try{mpSend();}catch(e){}}}});
+
 // =================== START ===================
 if(S.gfx==null)S.gfx=TOUCH?'low':'high';buildVillage2();buildWall();buildNature();setupFX();
 setZone('valley');P.y=ground(P.x,P.z);CAM.tx=P.x;CAM.tz=P.z;CAM.ty=P.y+2;if(S.slot>0&&!itemById(S.eq.w[S.slot-1]))S.slot=0;equipVisual();initRocks();initEnemies();buildRaidBanner();buildBoard();if(!S.ms||S.ms.length<3)S.ms=[genMission(),genMission(),genMission()];if(S.geode)geodeEnemies();
@@ -4463,7 +4553,9 @@ $('newg').onclick=function(){if(this.dataset.sure){try{localStorage.removeItem(S
 {equipVisual();const _ucd10=updCaveDust;updCaveDust=function(dt){_ucd10(dt);plumeTick(dt);};}
 // ---- stage 21 init ----
 {try{buildArena();}catch(e){console.warn('arena',e);}try{buildSanctum();}catch(e){console.warn('sanctum',e);}try{bushColliders();extraColliders();}catch(e){}GHOST.i=0;const _ucd11=updCaveDust;updCaveDust=function(dt){_ucd11(dt);s24Tick(dt);};}
-window.__R=renderer;window.__S=scene;window.__ah={GHOST,ARENA,DUEL,SANC,CLAIM,BOUND,evRecv,csSave,csLoad,csPanel,inSanctum,rockKey,claimRecv,PLUMES,CK,ckPose,armClear,chestKind,FW,CAPES,DKM,makeItem,rebuildHero,LAKE,FX15,LAKEW,FLIP,oreOdds,ACT,startAttack,blockStart,BLK,INV,FLEE,raidEnd,VILL,SQ,sqState,sqProgress,sqReward,SQOBJ,STREET_N,vTalk,HOUSES:window.HOUSES,tutStart,tutEnd,TUT,WM,wmArrive,wmState,BOOSTS,giveBoost,boostOn,CAVE2,inCavern,SPOTS,ROCKS,VIL3_N,FORGE,teleport,TABLES,startRoll,MP,TIER,oreTier,mpUpsert,mpSafe,NPCS,CINE,startIntro,endIntro,mktPos,MKT,__hm:()=>handMesh,BLK,blockStart,blockEnd,ARMS,sellPrice,QUAL,bladeGeo,RACES,race,rebuildHero,openCreator,settingsPanel,rollRace,SPIRE,EN,CAM,openModal,O,pickW,moveBonus,caveWalk,trySpec,makePlayerHero,camera,pm,gAt,scene,chatSend,chatToggle,chatAdd,CHAT,enemyModel,makePick,CARRY,twoHand,makeRock,breakRock,rarePop,INV,raidWarn,genMission,msProgress,heroXP,confirmBox,EN,spawnEnemy,playerHit,chipRock,FG3,MUS,pm,TGT,ACT,FG,WT,selectSlot,startAttack,startSpecial,makeItem,equipItem,fgPress,FORGE,GZ,camera,S,P,ROCKS,O,MET,teleport,openModal,closeModal,strike,keys,CAM,spawnFortune,setZone,get target(){return target},set target(v){target=v}};
+// ---- stage 24 init ----
+{netEnemyInit();const _ucd12=updCaveDust;updCaveDust=function(dt){_ucd12(dt);netEnemyTick();};}
+window.__R=renderer;window.__S=scene;window.__ah={NETC,netReconnectNow,NETE,NETEV,EN,hostOf,amHost,myNetId,GHOST,ARENA,DUEL,SANC,CLAIM,BOUND,evRecv,csSave,csLoad,csPanel,inSanctum,rockKey,claimRecv,PLUMES,CK,ckPose,armClear,chestKind,FW,CAPES,DKM,makeItem,rebuildHero,LAKE,FX15,LAKEW,FLIP,oreOdds,ACT,startAttack,blockStart,BLK,INV,FLEE,raidEnd,VILL,SQ,sqState,sqProgress,sqReward,SQOBJ,STREET_N,vTalk,HOUSES:window.HOUSES,tutStart,tutEnd,TUT,WM,wmArrive,wmState,BOOSTS,giveBoost,boostOn,CAVE2,inCavern,SPOTS,ROCKS,VIL3_N,FORGE,teleport,TABLES,startRoll,MP,TIER,oreTier,mpUpsert,mpSafe,NPCS,CINE,startIntro,endIntro,mktPos,MKT,__hm:()=>handMesh,BLK,blockStart,blockEnd,ARMS,sellPrice,QUAL,bladeGeo,RACES,race,rebuildHero,openCreator,settingsPanel,rollRace,SPIRE,EN,CAM,openModal,O,pickW,moveBonus,caveWalk,trySpec,makePlayerHero,camera,pm,gAt,scene,chatSend,chatToggle,chatAdd,CHAT,enemyModel,makePick,CARRY,twoHand,makeRock,breakRock,rarePop,INV,raidWarn,genMission,msProgress,heroXP,confirmBox,EN,spawnEnemy,playerHit,chipRock,FG3,MUS,pm,TGT,ACT,FG,WT,selectSlot,startAttack,startSpecial,makeItem,equipItem,fgPress,FORGE,GZ,camera,S,P,ROCKS,O,MET,teleport,openModal,closeModal,strike,keys,CAM,spawnFortune,setZone,get target(){return target},set target(v){target=v}};
 loop();
 </script>
 </body>

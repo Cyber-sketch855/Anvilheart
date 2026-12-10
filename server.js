@@ -74,7 +74,8 @@ setInterval(() => {
 
 wss.on('connection', ws => {
   if (wss.clients.size > MAX_PLAYERS) { try { ws.send(JSON.stringify({ t: 'full' })); } catch {} ws.close(); return; }
-  ws.id = nextId++; ws.lastChat = 0; ws.lastMp = 0; ws.isAlive = true; ws.last = null;
+  ws.id = nextId++; ws.lastChat = 0; ws.lastMp = 0; ws.isAlive = true; ws.last = null; ws.evTok = 30; ws.evAt = Date.now();
+  try { ws.send(JSON.stringify({ t: 'you', id: ws.id })); } catch {}
   ws.on('pong', () => { ws.isAlive = true; });
   // show the newcomer everyone who is already here, even if they are standing still
   for (const c of wss.clients) if (c !== ws && c.readyState === 1 && c.last) { try { ws.send(JSON.stringify(c.last)); } catch {} }
@@ -84,19 +85,31 @@ wss.on('connection', ws => {
     if (raw.length > 8192) return;
     let d; try { d = JSON.parse(raw); } catch { return; }
     const now = Date.now();
+    if (d.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch {} return; }   // lets the game notice a dead connection
     if (d.t === 'mp') {                              // player position / pose, up to ~10 per second
       if (now - ws.lastMp < 80) return; ws.lastMp = now;
       const num = v => (typeof v === 'number' && isFinite(v) ? v : 0);
       ws.last = { t: 'mp', id: ws.id, x: num(d.x), y: num(d.y), z: num(d.z), f: num(d.f), zn: d.zn === 'cave' ? 'cave' : 'valley',
         m: num(d.m), a: d.a ? 1 : 0, k: String(d.k || '').slice(0, 1), w: Array.isArray(d.w) ? d.w.slice(0, 3).map(x => String(x).slice(0, 12)) : null,
-        h: num(d.h), lv: num(d.lv), dp: d.dp === 0 || d.dp === 1 ? d.dp : -1, du: d.du ? 1 : 0, n: clean(d.n).slice(0, 16), r: String(d.r || 'human').slice(0, 12), s: num(d.s) || 1, lk: d.lk && typeof d.lk === 'object' ? d.lk : {} };
+        h: num(d.h), lv: num(d.lv), dp: d.dp === 0 || d.dp === 1 ? d.dp : -1, du: d.du ? 1 : 0, n: clean(d.n).slice(0, 16), r: String(d.r || 'human').slice(0, 12), s: num(d.s) || 1, sid: String(d.sid || '').slice(0, 16), lk: d.lk && typeof d.lk === 'object' ? d.lk : {} };
+      // same player reconnected on a new socket: drop the old, frozen one so nobody sees a ghost
+      if (ws.last.sid) { ws.sid = ws.last.sid; for (const c of wss.clients) if (c !== ws && c.sid === ws.sid) { try { c.terminate(); } catch {} } }
       broadcast(ws.last, ws);
       return;
     }
     if (d.t === 'ev') {                              // duel hits, ore claims: relayed to one player (to) or everyone
-      if (now - (ws.lastEv || 0) < 40) return; ws.lastEv = now;
-      const e = d.e && typeof d.e === 'object' ? d.e : null; if (!e) return;
-      const out = JSON.stringify({ t: 'ev', from: ws.id, e: { k: String(e.k || '').slice(0, 8), key: String(e.key || '').slice(0, 60), d: typeof e.d === 'number' && isFinite(e.d) ? e.d : 0, fn: clean(e.fn).slice(0, 16) } });
+      ws.evTok = Math.min(30, ws.evTok + (now - ws.evAt) / 1000 * 25); ws.evAt = now;   // ~25 events/s with bursts
+      if (ws.evTok < 1) return; ws.evTok -= 1;
+      const e = d.e && typeof d.e === 'object' && !Array.isArray(d.e) ? d.e : null; if (!e) return;
+      const safe = { k: String(e.k || '').slice(0, 8), fn: clean(e.fn).slice(0, 16) };
+      if (typeof e.key === 'string') safe.key = e.key.slice(0, 60);
+      if (typeof e.d === 'number' && isFinite(e.d)) safe.d = e.d;
+      if (e.id != null) safe.id = String(e.id).slice(0, 40);
+      if (e.g === 'valley' || e.g === 'cave') safe.g = e.g;
+      if (Array.isArray(e.s)) safe.s = e.s.slice(0, 60);
+      if (Array.isArray(e.h)) safe.h = e.h.slice(0, 24);
+      const out = JSON.stringify({ t: 'ev', from: ws.id, e: safe });
+      if (out.length > 7800) return;
       if (d.to) { for (const c of wss.clients) if (c.id === d.to && c.readyState === 1) c.send(out); }
       else for (const c of wss.clients) if (c !== ws && c.readyState === 1) c.send(out);
       return;
